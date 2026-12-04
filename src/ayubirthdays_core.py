@@ -1,6 +1,7 @@
 """Модели, валидация и локальное хранилище AyuBirthdays."""
 
 import calendar
+import calendar
 import json
 import os
 import tempfile
@@ -134,6 +135,15 @@ def month_occurrences(people, events, year, month):
             result.append({"day": original.day, "kind": "event", "id": event["id"],
                            "label": event["title"], "source": event["category"]})
     return sorted(result, key=lambda item: (item["day"], item["kind"], item["label"].casefold()))
+
+
+def calendar_grid(year, month):
+    """Матрица месяца: недели с понедельника, 0 обозначает пустую ячейку."""
+    year, month = int(year), int(month)
+    first_weekday, days = calendar.monthrange(year, month)
+    cells = [0] * first_weekday + list(range(1, days + 1))
+    cells += [0] * ((-len(cells)) % 7)
+    return [cells[index:index + 7] for index in range(0, len(cells), 7)]
 
 
 class LocalStore:

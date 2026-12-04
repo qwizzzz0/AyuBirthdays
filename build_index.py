@@ -77,7 +77,7 @@ def read_metadata(path):
 def validate_dependencies(path):
     """Разрешает только Python stdlib и импорты SDK, предоставляемые клиентом."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    sdk_roots = {"android", "base_plugin", "client_utils", "file_utils", "ui", "org"}
+    sdk_roots = {"android", "android_utils", "base_plugin", "client_utils", "file_utils", "ui", "org"}
     stdlib = getattr(sys, "stdlib_module_names", set())
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

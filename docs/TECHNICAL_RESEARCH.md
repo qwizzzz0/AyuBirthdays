@@ -56,3 +56,11 @@ SDK-документация, изученная здесь, подтвержд�
 - Требование SDK остаётся `>=1.4.5.0`, потому что код вызывает `get_user_config(account)` для account-scoped доступа. `__app_version__ >=12.5.1` — отдельное поле. Целевая надпись AyuGram Full 2026.11.04 не была сопоставлена с фактической версией SDK на устройстве.
 - Массовое получение birthday всех контактов не было обнаружено/подтверждено для конкретной SDK-сборки и остаётся выключенным. До реализации нужно проверить TL method/type из установленного SDK и реальную приватность профилей.
 - Построенная версия 0.3.0 добавляет локальный календарь, JSON резервные копии и список ближайших локальных дат. Это не меняет указанных выше ограничений Android runtime.
+
+## Перепроверка доступа к интерфейсу и теме
+
+- Официальный Plugin Class API перечисляет `MAIN_MENU` и `DRAWER_MENU` отдельно, описывает `on_plugin_load` как lifecycle регистрации и подтверждает callback с контекстом-словарём. На странице нет точного описания экранной позиции `MAIN_MENU` и нет обещания, что форк AyuGram той же версии приложения реализует обе точки одинаково.
+- Резервный action подключён к документированному `create_settings()` + `ui.settings.Text(on_click=...)`. Это маршрут через экран настроек установленного плагина; актуальный fragment берётся через `get_last_fragment()`.
+- Официальные примеры SDK используют `org.telegram.ui.ActionBar.Theme.getColor(Theme.key_windowBackgroundWhiteBlackText/GrayText)`; исходники Telegram также применяют `Theme.key_windowBackgroundWhiteHintText` и задают отдельно цвета текста и подсказки у `EditText`. Плагин теперь читает динамические ключи текста, подсказки, фона и обводки при создании форм.
+- Значения цветов не захардкожены. Уже открытые Android Views не имеют подтверждённого callback-а наблюдения за Theme в общедоступном API SDK, поэтому на открытой форме смена темы требует её пересоздания; это нужно проверить в целевом клиенте.
+- Источники: [Plugin Class](https://plugins.exteragram.app/docs/plugin-class), [Plugin Settings](https://plugins.exteragram.app/docs/plugin-settings), [Alert Dialog Builder](https://plugins.exteragram.app/docs/alert-dialog-builder), [официальный пример Telegram EditText с theme colors](https://github.com/TelegramMessenger/Telegram-Android/blob/master/TMessagesProj/src/main/java/org/telegram/ui/ThemeSetUrlActivity.java).

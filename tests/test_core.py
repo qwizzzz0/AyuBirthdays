@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from src.ayubirthdays_core import (LocalStore, age_on, display_birthday, event_occurs_on,
-                                  month_occurrences, parse_birthday, validate_birthday,
+                                  calendar_grid, month_occurrences, parse_birthday, validate_birthday,
                                   validate_event_date)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +66,17 @@ class BirthdaySyncTests(unittest.TestCase):
 
 
 class ValidationAndAgeTests(unittest.TestCase):
+    def test_calendar_grid_has_seven_columns_monday_start_and_valid_rows(self):
+        # 2026-02-01 — воскресенье: воскресенье должно оказаться в последней колонке.
+        grid = calendar_grid(2026, 2)
+        self.assertEqual(len(grid[0]), 7)
+        self.assertEqual(grid[0], [0, 0, 0, 0, 0, 0, 1])
+        self.assertEqual(grid[-1][-1], 0)
+        flat = [day for week in grid for day in week if day]
+        self.assertEqual(flat, list(range(1, 29)))
+        leap = calendar_grid(2024, 2)
+        self.assertEqual([day for week in leap for day in week if day][-1], 29)
+
     def test_validates_real_dates_and_birth_year_range(self):
         self.assertEqual(validate_birthday({"day": 29, "month": 2, "year": 2000}, date(2026, 1, 1)),
                          {"day": 29, "month": 2, "year": 2000})
@@ -220,6 +231,33 @@ class PeopleEventsAndPersistenceTests(unittest.TestCase):
 
 
 class BundleTests(unittest.TestCase):
+    def test_android_entry_and_theme_use_documented_apis(self):
+        plugin_source = (ROOT / "src" / "ayubirthdays.py").read_text(encoding="utf-8")
+        self.assertIn('getattr(MenuItemType, "MAIN_MENU", None)', plugin_source)
+        self.assertIn('getattr(MenuItemType, "DRAWER_MENU", None)', plugin_source)
+        self.assertIn("def create_settings(self):", plugin_source)
+        self.assertIn("return self._home_settings(context, store)", plugin_source)
+        self.assertIn("create_sub_fragment=create_page", plugin_source)
+        self.assertIn("context_keys=%s", plugin_source)
+        self.assertIn("Theme.key_windowBackgroundWhiteBlackText", plugin_source)
+        self.assertIn("Theme.key_windowBackgroundWhiteHintText", plugin_source)
+        self.assertIn("Theme.key_windowBackgroundWhiteGrayText", plugin_source)
+        self.assertIn("Theme.key_windowBackgroundWhite)", plugin_source)
+        self.assertIn("GradientDrawable()", plugin_source)
+        self.assertIn("calendar_grid(year, month)", plugin_source)
+        self.assertGreaterEqual(plugin_source.count("self._apply_theme_to_edit_text(control)"), 1)
+        self.assertIn("def _render_events(", plugin_source)
+        self.assertIn("def _render_event_form(", plugin_source)
+        self.assertIn("def _backup_content(", plugin_source)
+        self.assertIn("def _show_custom_panel(", plugin_source)
+        self.assertIn("def _person_form_page(", plugin_source)
+        self.assertIn("def _event_form_page(", plugin_source)
+        self.assertIn("run_on_ui_thread(execute)", plugin_source)
+        self.assertEqual(plugin_source.count("setOnClickListener("), 1)
+        self.assertNotIn("def _form(", plugin_source)
+        self.assertNotIn("self._form(", plugin_source)
+        self.assertNotRegex(plugin_source, r"set(?:Text|HintText|Background)Color\(0x[0-9a-fA-F]+\)")
+
     def test_bundle_is_reproducible_self_contained_and_metadata_is_valid(self):
         build = [sys.executable, str(ROOT / "build_plugin.py")]
         subprocess.run(build, cwd=ROOT, check=True, capture_output=True)
@@ -265,7 +303,7 @@ class BundleTests(unittest.TestCase):
         import hashlib
         self.assertEqual(item["size"], len(data))
         self.assertEqual(item["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(item["version"], "0.3.0")
+        self.assertEqual(item["version"], "0.4.0")
         self.assertEqual(item["sdk_version"], ">=1.4.5.0")
 
 

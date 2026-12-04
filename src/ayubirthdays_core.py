@@ -1,5 +1,6 @@
 """Модели, валидация и локальное хранилище AyuBirthdays."""
 
+import calendar
 import json
 import os
 import tempfile
@@ -110,6 +111,29 @@ def event_occurs_on(event, target_date):
     if (target_date.month, target_date.day) != (original.month, original.day):
         return False
     return not (original.month == 2 and original.day == 29 and not _is_leap(target_date.year))
+
+
+def month_occurrences(people, events, year, month):
+    """Возвращает видимые даты календарного месяца с приоритетной датой карточки."""
+    if not 1 <= int(month) <= 12:
+        raise ValueError("Месяц должен быть от 1 до 12")
+    month_days = calendar.monthrange(int(year), int(month))[1]
+    result = []
+    for person in people:
+        birthday = display_birthday(person)
+        if birthday and birthday["month"] == month and birthday["day"] <= month_days:
+            result.append({"day": birthday["day"], "kind": "person", "id": person["id"],
+                           "label": (person.get("first_name", "") + " " +
+                                     person.get("last_name", "")).strip(),
+                           "source": ("manual" if person.get("manual_birthday") else
+                                      "saved" if person.get("saved_birthday") else "telegram")})
+    for event in events:
+        original = date.fromisoformat(validate_event_date(event["date"]))
+        if original.month == month and original.day <= month_days and (
+                original.year == year or event.get("repeat_yearly")):
+            result.append({"day": original.day, "kind": "event", "id": event["id"],
+                           "label": event["title"], "source": event["category"]})
+    return sorted(result, key=lambda item: (item["day"], item["kind"], item["label"].casefold()))
 
 
 class LocalStore:
@@ -350,6 +374,93 @@ class LocalStore:
         if existed:
             self.save()
         return existed
+
+    def export_backup(self):
+        """Возвращает переносимый снимок данных только текущего аккаунта."""
+        return {"format": "ayubirthdays-backup", "format_version": 1,
+                "account_user_id": self.account_user_id, "data": self.data}
+
+    def import_backup(self, backup):
+        """Проверяет резервную копию целиком и безопасно объединяет без дубликатов."""
+        if not isinstance(backup, dict) or backup.get("format") != "ayubirthdays-backup" or backup.get("format_version") != 1:
+            raise ValueError("Формат резервной копии AyuBirthdays не поддерживается")
+        if str(backup.get("account_user_id")) != self.account_user_id:
+            raise ValueError("Резервная копия принадлежит другому Telegram-аккаунту")
+        incoming = backup.get("data")
+        if not isinstance(incoming, dict) or incoming.get("schema_version") != SCHEMA_VERSION or str(incoming.get("account_user_id")) != self.account_user_id:
+            raise ValueError("Структура резервной копии повреждена или несовместима")
+        people = incoming.get("people")
+        events = incoming.get("events")
+        if not isinstance(people, dict) or not isinstance(events, dict):
+            raise ValueError("В копии отсутствует список карточек или событий")
+        staged_people = {}
+        seen_tg = set()
+        for key, raw in people.items():
+            if not isinstance(raw, dict) or str(raw.get("id")) != str(key) or not str(raw.get("first_name", "")).strip():
+                raise ValueError("В копии найдена некорректная карточка человека")
+            person = dict(raw)
+            for field in ("manual_birthday", "saved_birthday", "telegram_birthday"):
+                person[field] = validate_birthday(person.get(field))
+            tg_id = person.get("telegram_user_id")
+            if tg_id not in (None, ""):
+                tg_id = str(tg_id)
+                if not tg_id.isdigit() or int(tg_id) <= 0 or tg_id in seen_tg:
+                    raise ValueError("В копии повторяется или неверно задан Telegram ID")
+                seen_tg.add(tg_id)
+                person["telegram_user_id"] = tg_id
+            person["account_user_id"] = self.account_user_id
+            staged_people[str(key)] = person
+        staged_events = {}
+        for key, raw in events.items():
+            if not isinstance(raw, dict) or str(raw.get("id")) != str(key):
+                raise ValueError("В копии найдено некорректное событие")
+            event = dict(raw)
+            event["date"] = validate_event_date(event.get("date"))
+            if not str(event.get("title", "")).strip() or not str(event.get("category", "")).strip():
+                raise ValueError("У события в копии нет названия или категории")
+            if event.get("person_id") and str(event["person_id"]) not in staged_people:
+                raise ValueError("Событие связано с отсутствующей карточкой")
+            event["account_user_id"] = self.account_user_id
+            staged_events[str(key)] = event
+        # Merge into a copy first so validation or serialization failures don't partially apply.
+        merged = json.loads(json.dumps(self.data))
+        existing_tg = {p.get("telegram_user_id"): key for key, p in merged["people"].items()
+                       if p.get("telegram_user_id")}
+        remap = {}
+        added_people = 0
+        for key, person in staged_people.items():
+            duplicate = existing_tg.get(person.get("telegram_user_id")) if person.get("telegram_user_id") else None
+            if duplicate:
+                remap[key] = duplicate
+                continue
+            dest = key if key not in merged["people"] else new_id()
+            remap[key] = dest
+            person["id"] = dest
+            merged["people"][dest] = person
+            if person.get("telegram_user_id"):
+                existing_tg[person["telegram_user_id"]] = dest
+            added_people += 1
+        fingerprints = {(e.get("title"), e.get("date"), e.get("category"), e.get("person_id"))
+                        for e in merged["events"].values()}
+        added_events = 0
+        for key, event in staged_events.items():
+            event["person_id"] = remap.get(str(event.get("person_id")), event.get("person_id"))
+            fingerprint = (event.get("title"), event.get("date"), event.get("category"), event.get("person_id"))
+            if fingerprint in fingerprints:
+                continue
+            dest = key if key not in merged["events"] else new_id()
+            event["id"] = dest
+            merged["events"][dest] = event
+            fingerprints.add(fingerprint)
+            added_events += 1
+        merged["reminders"].update(incoming.get("reminders", {}) if isinstance(incoming.get("reminders", {}), dict) else {})
+        merged["scan"].update(incoming.get("scan", {}) if isinstance(incoming.get("scan", {}), dict) else {})
+        if isinstance(incoming.get("settings"), dict):
+            merged.setdefault("settings", {}).update(incoming["settings"])
+        merged["history"] = list(merged.get("history", [])) + list(incoming.get("history", []))
+        self.data = merged
+        self.save()
+        return {"people": added_people, "events": added_events}
 
 
 def _list_value(value):

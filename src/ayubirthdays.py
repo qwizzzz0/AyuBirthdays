@@ -1,6 +1,9 @@
 """Загрузочная точка ExteraGram/AyuGram; основной интерфейс раздела людей и событий."""
 
+import calendar
+import json
 import os
+from datetime import date, timedelta
 
 from android.widget import EditText, LinearLayout, ScrollView, TextView
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
@@ -8,13 +11,13 @@ from client_utils import get_last_fragment, get_user_config
 from file_utils import ensure_dir_exists, get_plugins_dir
 from ui.alert import AlertDialogBuilder
 
-from ayubirthdays_core import LocalStore, age_on, display_birthday, format_birthday, parse_birthday
+from ayubirthdays_core import LocalStore, age_on, display_birthday, format_birthday, month_occurrences, parse_birthday
 
 __id__ = "ayubirthdays"
 __name__ = "AyuBirthdays"
 __description__ = "Локальные карточки людей, дни рождения и важные события"
 __author__ = "AyuBirthdays"
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -66,17 +69,27 @@ class AyuBirthdaysPlugin(BasePlugin):
             builder.set_title("AyuBirthdays")
             builder.set_message("Людей: %d   Событий: %d" %
                                 (len(store.people()), len(store.events())))
-            options = ["Люди и карточки", "Добавить человека", "Создать событие", "Список событий"]
+            options = ["Календарь", "Люди и карточки", "Добавить человека",
+                       "Создать событие", "События", "Напоминания", "Резервная копия", "Настройки"]
             def selected(dialog, index):
                 dialog.dismiss()
                 if index == 0:
-                    self.show_people(context, store)
+                    today = date.today()
+                    self.show_calendar(context, store, today.year, today.month)
                 elif index == 1:
-                    self.person_form(context, store)
+                    self.show_people(context, store)
                 elif index == 2:
+                    self.person_form(context, store)
+                elif index == 3:
                     self.event_form(context, store)
-                else:
+                elif index == 4:
                     self.show_events(context, store)
+                elif index == 5:
+                    self.show_reminders(context, store)
+                elif index == 6:
+                    self.backup_menu(context, store)
+                else:
+                    self.settings_menu(context, store)
             builder.set_items(options, selected)
             builder.set_negative_button("Закрыть", lambda dialog, which: dialog.dismiss())
             builder.show()
@@ -124,6 +137,155 @@ class AyuBirthdaysPlugin(BasePlugin):
         builder.set_positive_button("Сохранить", submit)
         builder.set_negative_button("Отмена", lambda dialog, which: dialog.dismiss())
         builder.show()
+
+    def show_calendar(self, context, store, year, month):
+        """Помесячный список дат: недели начинаются с понедельника."""
+        first = date(year, month, 1)
+        days = calendar.monthrange(year, month)[1]
+        entries = []
+        for occurrence in month_occurrences(store.people(), store.events(), year, month):
+            kind = occurrence["kind"]
+            icon = "🎂" if kind == "person" else "◆"
+            label = "%s %02d.%02d · %s · %s" % (icon, occurrence["day"], month,
+                occurrence["label"], ("ручная" if occurrence["source"] == "manual" else
+                "сохранённая" if occurrence["source"] == "saved" else
+                "Telegram" if occurrence["source"] == "telegram" else occurrence["source"]))
+            entries.append((occurrence["day"], label, kind, occurrence["id"]))
+        offset = first.weekday()
+        weeks = (offset + days + 6) // 7
+        month_names = ("", "январь", "февраль", "март", "апрель", "май", "июнь",
+                       "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")
+        heading = "%s %d · Пн Вт Ср Чт Пт Сб Вс" % (month_names[month], year)
+        grid = "\n".join(" ".join("%2d" % (week * 7 + col - offset + 1)
+                                   if 1 <= week * 7 + col - offset + 1 <= days else "  "
+                                   for col in range(7)) for week in range(weeks))
+        lines = [heading, grid, "", "События месяца:"]
+        lines.extend(item[1] for item in entries)
+        if not entries:
+            lines.append("В этом месяце дат нет.")
+        builder = AlertDialogBuilder(self._activity(context))
+        builder.set_title("Календарь")
+        builder.set_message("\n".join(lines))
+        def open_entry(dialog, index):
+            dialog.dismiss()
+            if 0 <= index < len(entries):
+                kind, item_id = entries[index][2], entries[index][3]
+                if kind == "person":
+                    self.show_person(context, store, item_id)
+                else:
+                    self.show_event(context, store, item_id)
+        builder.set_items([item[1] for item in entries], open_entry)
+        def move(delta):
+            target_month = month + delta
+            target_year = year
+            if target_month < 1:
+                target_month, target_year = 12, year - 1
+            elif target_month > 12:
+                target_month, target_year = 1, year + 1
+            self.show_calendar(context, store, target_year, target_month)
+        builder.set_positive_button("Следующий месяц", lambda dialog, which: (dialog.dismiss(), move(1)))
+        builder.set_negative_button("Предыдущий", lambda dialog, which: (dialog.dismiss(), move(-1)))
+        builder.show()
+
+    def show_reminders(self, context, store):
+        """Показывает внутри плагина ближайшие даты в настроенном окне."""
+        today = date.today()
+        days_ahead = int(store.data.get("settings", {}).get("reminder_days", 7))
+        until = today + timedelta(days=days_ahead)
+        upcoming = []
+        for person in store.people():
+            birthday = display_birthday(person)
+            if birthday:
+                candidate = date(today.year, birthday["month"], min(birthday["day"],
+                                 __import__("calendar").monthrange(today.year, birthday["month"])[1]))
+                if birthday["month"] == 2 and birthday["day"] == 29 and not calendar.isleap(today.year):
+                    candidate = date(today.year, 3, 1)
+                if candidate < today:
+                    next_year = today.year + 1
+                    while True:
+                        try:
+                            candidate = date(next_year, birthday["month"], birthday["day"])
+                            break
+                        except ValueError:
+                            next_year += 1
+                if candidate <= until:
+                    upcoming.append((candidate, "День рождения: %s" % person["first_name"],
+                                     "person", person["id"]))
+        for event in store.events():
+            original = date.fromisoformat(event["date"])
+            candidate = original
+            if event.get("repeat_yearly"):
+                next_year = today.year
+                while True:
+                    try:
+                        candidate = date(next_year, original.month, original.day)
+                    except ValueError:
+                        next_year += 1
+                        continue
+                    if candidate >= today:
+                        break
+                    next_year += 1
+            if today <= candidate <= until:
+                upcoming.append((candidate, event["title"], "event", event["id"]))
+        upcoming.sort(key=lambda item: item[0])
+        if not upcoming:
+            self._message(context, "Напоминания", "На ближайшие %d дн. дат нет." % days_ahead)
+            return
+        builder = AlertDialogBuilder(self._activity(context))
+        builder.set_title("Ближайшие даты · %d дн." % days_ahead)
+        builder.set_items(["%s · %s" % (item[0].strftime("%d.%m.%Y"), item[1]) for item in upcoming],
+            lambda dialog, index: (dialog.dismiss(), self.show_person(context, store, upcoming[index][3])
+                if upcoming[index][2] == "person" else self.show_event(context, store, upcoming[index][3])))
+        builder.set_negative_button("Закрыть", lambda dialog, which: dialog.dismiss())
+        builder.show()
+
+    def settings_menu(self, context, store):
+        self._form(context, "Настройки напоминаний", [("days", "Показывать даты на сколько дней вперёд",
+            str(store.data.get("settings", {}).get("reminder_days", 7)), "Число от 0 до 365")],
+            lambda values: self._save_settings(context, store, values))
+
+    def _save_settings(self, context, store, values):
+        try:
+            days = int(values["days"])
+        except ValueError:
+            raise ValueError("Введите целое число от 0 до 365")
+        if not 0 <= days <= 365:
+            raise ValueError("Введите целое число от 0 до 365")
+        store.data.setdefault("settings", {})["reminder_days"] = days
+        store.save()
+        self._message(context, "Настройки", "Окно напоминаний сохранено: %d дней." % days)
+
+    def backup_menu(self, context, store):
+        builder = AlertDialogBuilder(self._activity(context))
+        builder.set_title("Резервная копия")
+        builder.set_items(["Показать JSON для экспорта", "Восстановить из JSON"],
+            lambda dialog, index: (dialog.dismiss(), self.export_backup(context, store)
+                if index == 0 else self.import_backup_form(context, store)))
+        builder.set_negative_button("Закрыть", lambda dialog, which: dialog.dismiss())
+        builder.show()
+
+    def export_backup(self, context, store):
+        control = EditText(self._activity(context))
+        control.setText(json.dumps(store.export_backup(), ensure_ascii=False, indent=2))
+        control.setSelectAllOnFocus(True)
+        builder = AlertDialogBuilder(self._activity(context))
+        builder.set_title("Скопируйте JSON резервной копии")
+        builder.set_view(control)
+        builder.set_positive_button("Готово", lambda dialog, which: dialog.dismiss())
+        builder.show()
+
+    def import_backup_form(self, context, store):
+        self._form(context, "Восстановить резервную копию", [("json", "JSON AyuBirthdays",
+            "", "Вставьте полное содержимое резервной копии")],
+            lambda values: self._import_backup(context, store, values["json"]))
+
+    def _import_backup(self, context, store, raw):
+        try:
+            result = store.import_backup(json.loads(raw))
+        except json.JSONDecodeError as error:
+            raise ValueError("JSON не распознан: %s" % error)
+        self._message(context, "Импорт завершён", "Добавлено карточек: %d; событий: %d." %
+                      (result["people"], result["events"]))
 
     def show_people(self, context, store):
         people = store.people()
@@ -275,7 +437,13 @@ class AyuBirthdaysPlugin(BasePlugin):
     def show_events(self, context, store):
         events = store.events()
         if not events:
-            self._message(context, "События", "Событий пока нет.")
+            builder = AlertDialogBuilder(self._activity(context))
+            builder.set_title("События")
+            builder.set_message("Событий пока нет.")
+            builder.set_positive_button("Добавить", lambda dialog, which: (dialog.dismiss(),
+                self.event_form(context, store)))
+            builder.set_negative_button("Закрыть", lambda dialog, which: dialog.dismiss())
+            builder.show()
             return
         labels = ["%s — %s (%s)%s" % (event["date"], event["title"], event["category"],
                                       " · ежегодно" if event["repeat_yearly"] else "")

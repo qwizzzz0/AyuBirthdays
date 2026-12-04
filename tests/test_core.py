@@ -9,7 +9,8 @@ from datetime import date
 from pathlib import Path
 
 from src.ayubirthdays_core import (LocalStore, age_on, display_birthday, event_occurs_on,
-                                  parse_birthday, validate_birthday, validate_event_date)
+                                  month_occurrences, parse_birthday, validate_birthday,
+                                  validate_event_date)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -176,6 +177,47 @@ class PeopleEventsAndPersistenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.create_person("Борис", telegram_user_id=0)
 
+    def test_calendar_month_priority_recurrence_and_february_29(self):
+        person = self.store.create_person("Аня", manual_birthday={"day": 5, "month": 2},
+            telegram_user_id=50)
+        self.store.sync_official_birthday(50, {"day": 8, "month": 2}, "present")
+        self.store.upsert_event("Юбилей", "2020-02-29", "anniversary", repeat_yearly=True)
+        self.store.upsert_event("Встреча", "2026-02-10", "other")
+        regular = month_occurrences(self.store.people(), self.store.events(), 2025, 2)
+        self.assertIn((5, "person", person["id"], "manual"),
+                      [(x["day"], x["kind"], x["id"], x["source"]) for x in regular])
+        self.assertNotIn("Встреча", [x["label"] for x in regular])
+        self.assertNotIn("Юбилей", [x["label"] for x in regular])
+        leap = month_occurrences(self.store.people(), self.store.events(), 2024, 2)
+        self.assertIn("Юбилей", [x["label"] for x in leap])
+
+    def test_backup_round_trip_validation_and_deduplication(self):
+        person = self.store.create_person("Аня", telegram_user_id=55,
+            manual_birthday={"day": 29, "month": 2, "year": 2000}, notes="подарок")
+        event = self.store.upsert_event("Годовщина", "2024-06-01", "anniversary", person["id"],
+                                        "заметка", True)
+        self.store.data.setdefault("settings", {})["reminder_days"] = 14
+        self.store.save()
+        backup = self.store.export_backup()
+        second = LocalStore(os.path.join(self.temp.name, "second.json"), 1001)
+        result = second.import_backup(backup)
+        self.assertEqual(result, {"people": 1, "events": 1})
+        restored = second.get_person(55)
+        self.assertEqual(restored["notes"], "подарок")
+        self.assertEqual(second.events(restored["id"])[0]["id"], event["id"])
+        self.assertEqual(second.data["settings"]["reminder_days"], 14)
+        self.assertEqual(second.import_backup(backup), {"people": 0, "events": 0})
+        self.assertEqual(len(second.people()), 1)
+        bad = json.loads(json.dumps(backup))
+        bad["data"]["people"][person["id"]]["manual_birthday"] = {"day": 31, "month": 2}
+        before = json.dumps(second.data, sort_keys=True)
+        with self.assertRaises(ValueError):
+            second.import_backup(bad)
+        self.assertEqual(json.dumps(second.data, sort_keys=True), before)
+        bad["account_user_id"] = "999"
+        with self.assertRaises(ValueError):
+            second.import_backup(bad)
+
 
 class BundleTests(unittest.TestCase):
     def test_bundle_is_reproducible_self_contained_and_metadata_is_valid(self):
@@ -223,7 +265,7 @@ class BundleTests(unittest.TestCase):
         import hashlib
         self.assertEqual(item["size"], len(data))
         self.assertEqual(item["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(item["version"], "0.2.0")
+        self.assertEqual(item["version"], "0.3.0")
         self.assertEqual(item["sdk_version"], ">=1.4.5.0")
 
 

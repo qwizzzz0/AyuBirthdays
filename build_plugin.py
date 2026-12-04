@@ -4,10 +4,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 core = (ROOT / "src" / "ayubirthdays_core.py").read_text(encoding="utf-8")
 plugin = (ROOT / "src" / "ayubirthdays.py").read_text(encoding="utf-8")
-plugin = plugin.replace(
-    "from ayubirthdays_core import LocalStore, age_on, display_birthday, format_birthday, parse_birthday\n",
-    "",
-)
+plugin = "\n".join(line for line in plugin.splitlines()
+                    if not line.startswith("from ayubirthdays_core import ")) + "\n"
 target = ROOT / "dist" / "ayubirthdays.py"
 target.parent.mkdir(parents=True, exist_ok=True)
 bundle = "# Встроенный модуль ayubirthdays_core.py\n" + core + "\n\n# Точка входа плагина\n" + plugin

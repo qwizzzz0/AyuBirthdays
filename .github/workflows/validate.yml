@@ -17,11 +17,5 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Build .py and .plugin distributions
-        run: python build_plugin.py
-      - name: Check Python syntax
-        run: python -m py_compile build_plugin.py build_index.py src/ayubirthdays.py src/ayubirthdays_core.py dist/ayubirthdays.py
-      - name: Run tests
-        run: python -m unittest discover -s tests -v
-      - name: Validate index, metadata, requirements, size, and SHA-256
-        run: python build_index.py --check
+      - name: Build, test, and validate distribution
+        run: python verify_project.py

@@ -1,6 +1,6 @@
 # Установка AyuBirthdays из GitHub
 
-Актуальная версия проекта: **0.4.0 — Functional UI**. Репозиторий проекта: [qwizzzz0/AyuBirthdays](https://github.com/qwizzzz0/AyuBirthdays). Ветка публикации — `main`; дистрибутив `.plugin` представляет собой самодостаточный Python-файл, индекс хранится в `extera-plugins.json`.
+Актуальная версия проекта: **0.4.1 — Settings Context Hotfix**. Репозиторий проекта: [qwizzzz0/AyuBirthdays](https://github.com/qwizzzz0/AyuBirthdays). Ветка публикации — `main`; дистрибутив `.plugin` представляет собой самодостаточный Python-файл, индекс хранится в `extera-plugins.json`.
 
 ## Добавить репозиторий в AyuGram
 
@@ -9,7 +9,7 @@
 
    `https://t.me/exteraPluginRepo?git=https%3A%2F%2Fgithub.com%2Fqwizzzz0%2FAyuBirthdays`
 
-3. Обновите список плагинов. Откройте AyuBirthdays и проверьте, что каталог показывает **0.4.0**.
+3. Обновите список плагинов. Откройте AyuBirthdays и проверьте, что каталог показывает **0.4.1**.
 4. Установите плагин, подтвердив экран анализа AyuGram.
 5. Проверьте карточку, поиск, календарь и разделы. Данные хранятся локально и отдельно для Telegram-аккаунта.
 

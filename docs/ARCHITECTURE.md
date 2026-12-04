@@ -6,7 +6,7 @@ ExteraGram загружает один Python-файл с AST metadata. `build_p
 
 Для репозитория каталог требует raw Python `.plugin` файл и UTF-8 JSON `extera-plugins.json` schema 1 в корне. Индекс содержит относительный путь и рассчитываемые скриптом `sha256`, `size`, `updated_at`; каталог сверяет checksum/size и метаданные при установке. GitHub URL можно добавить только после создания реального репозитория; индекс не содержит выдуманного owner URL.
 
-Текущий исходный номер версии — 0.4.0 (Functional UI). Это версия плагина, а не версия AyuGram или SDK.
+Текущий исходный номер версии — 0.4.1 (Settings Context Hotfix). Это версия плагина, а не версия AyuGram или SDK.
 
 ## Слои
 
@@ -37,3 +37,5 @@ ExteraGram загружает один Python-файл с AST metadata. `build_p
 Календарь строится чистой функцией `calendar_grid`: семь равных колонок, понедельник первым, пустые ячейки до и после месяца. Android экран отображает дни, маркеры типов, выбранный день и записи этого дня; клики открывают детали человека/события. Размеры и сенсорное поведение требуют проверки в клиенте.
 
 Обработчики Android Views проходят через `_set_action_listener`: нажатие логируется, действие передаётся `run_on_ui_thread`, успех и исключение записываются; исключение дополнительно показывается через bulletin. Переходы plugin settings используют `_page_link` с `create_sub_fragment()` без аргументов. Навигация карточной панели работает в одном root View и имеет явный возврат на главную; settings sub-pages используют host navigation и предоставляют дополнительную строку «Главная».
+
+Для plugin Settings соблюдается декларативный контракт SDK: `create_settings()` и `Text(create_sub_fragment=...)` возвращают dataclass-строки, а пользовательские Android Views строятся внутри кэшируемых `SimpleSettingFactory.create_view(context, ...)`. Factory получает Context от settings host и не сохраняет его в callbacks factory. Временный Context передаётся только строителям и обработчикам текущего View. `_activity()` использует этот Context для settings Views; отдельные menu/dialog маршруты без factory Context используют `_resolve_live_activity()`, который на UI thread получает свежий Fragment через `get_last_fragment()` и проверяет его lifecycle/Activity. `_account_context()` отбрасывает Fragment, Activity и остальные объекты. Реальная доставка Context и отображение factory views в AyuGram остаются устройственной проверкой.

@@ -1,10 +1,13 @@
 """Загрузочная точка ExteraGram/AyuGram; основной интерфейс раздела людей и событий."""
 
 import json
+import inspect
 import os
+import traceback
 from datetime import date, timedelta
 
 from android.graphics.drawable import GradientDrawable
+from android.os import Looper
 from android.view import Gravity
 from android.widget import Button, EditText, LinearLayout, ScrollView, TextView
 from android_utils import OnClickListener, copy_to_clipboard, run_on_ui_thread
@@ -16,6 +19,7 @@ from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
 from ui.settings import Custom as PluginSettingsCustom
 from ui.settings import Header as PluginSettingsHeader
+from ui.settings import SimpleSettingFactory
 from ui.settings import Text as PluginSettingsText
 
 from ayubirthdays_core import LocalStore, age_on, calendar_grid, display_birthday, format_birthday, month_occurrences, parse_birthday
@@ -24,7 +28,7 @@ __id__ = "ayubirthdays"
 __name__ = "AyuBirthdays"
 __description__ = "Локальные карточки людей, дни рождения и важные события"
 __author__ = "AyuBirthdays"
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 __icon__ = "exteraPlugins/1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
@@ -60,15 +64,23 @@ class AyuBirthdaysPlugin(BasePlugin):
 
     def create_settings(self):
         """Главная страница и вложенные экраны на поддерживаемом settings API SDK."""
-        fragment = get_last_fragment()
-        context = {"fragment": fragment} if fragment else {}
+        self.logger.info("create_settings: построение главной страницы AyuBirthdays")
+        context = {}
         try:
             store = self._store(context)
-            return self._home_settings(context, store)
         except Exception as error:
-            self.logger.exception("Не удалось построить страницу AyuBirthdays")
+            self._log_full_exception("Не удалось открыть локальное хранилище", error)
             return [PluginSettingsHeader(text="AyuBirthdays"),
                     PluginSettingsText(text="Не удалось открыть хранилище",
+                                       subtext=str(error))]
+        try:
+            # Здесь собираются только dataclass-настройки SDK. Android View создаёт
+            # SimpleSettingFactory позже, когда SDK передаст ему актуальный Context.
+            return self._home_settings(context, store)
+        except Exception as error:
+            self._log_full_exception("Не удалось собрать список настроек", error)
+            return [PluginSettingsHeader(text="AyuBirthdays"),
+                    PluginSettingsText(text="Не удалось построить настройки",
                                        subtext=str(error))]
 
     def _home_settings(self, context, store):
@@ -79,7 +91,7 @@ class AyuBirthdaysPlugin(BasePlugin):
             subtitle += "\nБлижайшее: " + " · ".join(
                 "%s %s" % (item[0].strftime("%d.%m"), item[1]) for item in next_dates)
         return [
-            PluginSettingsCustom(view=self._hero_card(context, "AyuBirthdays", subtitle)),
+            self._factory_setting("home"),
             PluginSettingsHeader(text="Быстрый доступ"),
             self._page_link("Календарь", "calendar", "Сетка месяца и события по дням",
                             lambda: self._calendar_page(context, store, today.year, today.month)),
@@ -106,18 +118,124 @@ class AyuBirthdaysPlugin(BasePlugin):
 
     def _page_link(self, title, icon, subtext, page):
         def create_page():
-            self.logger.info("Навигация: открывается экран '%s'", title)
+            self.logger.info("create_sub_fragment: экран='%s' factory вызвана", title)
             try:
                 result = page()
-                self.logger.info("Навигация: экран '%s' создан", title)
+                self.logger.info("create_sub_fragment: экран='%s' factory завершена", title)
                 return result
             except Exception as error:
-                self.logger.exception("Не удалось открыть экран '%s'", title)
+                self._log_full_exception(
+                    "create_sub_fragment: экран='%s' завершилась ошибкой" % title, error)
                 return [PluginSettingsHeader(text=title),
                         PluginSettingsText(text="Не удалось открыть экран",
                                            subtext=str(error))]
         return PluginSettingsText(text=title, icon=icon, subtext=subtext,
                                   create_sub_fragment=create_page)
+
+    def _factory_setting(self, screen_id):
+        """Factory is cached per plugin/screen; callback captures no Android Context."""
+        factories = getattr(self, "_settings_factories", None)
+        if factories is None:
+            factories = {}
+            self._settings_factories = factories
+        factory = factories.get(screen_id)
+        if factory is None:
+            def create_view(context, list_view, current_account, class_guid, resources_provider):
+                self.logger.info("SimpleSettingFactory.create_view: экран=%s context=%s account=%s",
+                    screen_id, self._runtime_class_name(context), current_account)
+                try:
+                    return self._create_settings_view(screen_id, context, current_account)
+                except Exception as error:
+                    self._log_full_exception(
+                        "SimpleSettingFactory.create_view: экран=%s не создан" % screen_id,
+                        error)
+                    if context is None or not callable(getattr(context, "getResources", None)):
+                        # Без Context SDK невозможно построить даже диагностическую Android View.
+                        return None
+                    return self._factory_error_view(context, error)
+
+            def bind_view(view, item, divider, adapter, list_view):
+                self.logger.info("SimpleSettingFactory.bind_view: экран=%s", screen_id)
+
+            factory = SimpleSettingFactory(create_view, bind_view, is_clickable=False,
+                                           is_shadow=False)
+            factories[screen_id] = factory
+            self.logger.info("Зарегистрирована SimpleSettingFactory для экрана=%s", screen_id)
+        return PluginSettingsCustom(factory=factory.instance.java)
+
+    def _create_settings_view(self, screen_id, android_context, current_account):
+        """Вызывается только SDK factory callback с Android Context от settings host."""
+        if android_context is None or not callable(getattr(android_context, "getResources", None)):
+            raise RuntimeError("SDK SimpleSettingFactory передал недействительный Android Context")
+        account_context = self._account_context({"account": current_account})
+        render_context = dict(account_context)
+        render_context["_android_context"] = android_context
+        store = self._store(account_context)
+        if screen_id == "home":
+            today = date.today()
+            subtitle = "%d человек · %d событий" % (len(store.people()), len(store.events()))
+            next_dates = self._upcoming_dates(store, today, 30)[:3]
+            if next_dates:
+                subtitle += "\nБлижайшее: " + " · ".join(
+                    "%s %s" % (item[0].strftime("%d.%m"), item[1]) for item in next_dates)
+            return self._hero_card(render_context, "AyuBirthdays", subtitle)
+
+        activity = self._activity(render_context)
+        root = self._column(activity, 12)
+        if screen_id == "calendar":
+            today = date.today()
+            self._render_calendar(root, render_context, store, today.year, today.month,
+                                  today.day)
+        elif screen_id == "people":
+            self._render_people(root, render_context, store)
+        elif screen_id == "person_form":
+            self._render_person_form(root, render_context, store,
+                on_cancel=lambda: self._render_people(root, render_context, store))
+        elif screen_id == "events":
+            self._render_events(root, render_context, store)
+        elif screen_id == "event_form":
+            self._render_event_form(root, render_context, store,
+                on_cancel=lambda: self._render_events(root, render_context, store))
+        elif screen_id == "reminders":
+            self._render_reminders(root, render_context, store)
+        elif screen_id == "backup":
+            backup = self._backup_content(render_context, store)
+            while backup.getChildCount():
+                child = backup.getChildAt(0)
+                backup.removeViewAt(0)
+                root.addView(child, LinearLayout.LayoutParams(-1, -2))
+        elif screen_id == "settings":
+            def render_form():
+                self._render_edit_screen(root, render_context, "Настройки", [
+                    ("reminder_days", "Показывать события на дней вперёд",
+                     str(store.data.get("settings", {}).get("reminder_days", 7)), False)],
+                    lambda values: self._save_settings_screen(
+                        root, render_context, store, values), render_form)
+            render_form()
+        else:
+            raise RuntimeError("Неизвестный settings экран: %s" % screen_id)
+
+        scroll = ScrollView(android_context)
+        scroll.setFillViewport(True)
+        scroll.addView(root)
+        return scroll
+
+    def _factory_error_view(self, context, error):
+        """Показывает ошибку внутри factory view, не маскируя её под storage error."""
+        view = LinearLayout(context)
+        view.setOrientation(LinearLayout.VERTICAL)
+        view.setPadding(24, 24, 24, 24)
+        label = TextView(context)
+        label.setText("Не удалось создать экран AyuBirthdays: %s" % error)
+        label.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText))
+        view.addView(label, LinearLayout.LayoutParams(-1, -2))
+        return view
+
+    def _log_full_exception(self, message, error):
+        """Пишет traceback построчно, чтобы logcat не терял конец длинной записи."""
+        self.logger.exception("%s: %s", message, error)
+        for line in traceback.format_exc().rstrip().splitlines():
+            self.logger.error("%s", line)
 
     def _hero_card(self, context, title, subtitle):
         activity = self._activity(context)
@@ -291,29 +409,21 @@ class AyuBirthdaysPlugin(BasePlugin):
             self._set_action_listener(card, title, action)
         return card
 
-    def _screen(self, context, title, view, store=None, allow_home=True):
-        scroll = ScrollView(self._activity(context))
-        scroll.setFillViewport(True)
-        scroll.addView(view)
+    def _screen(self, context, title, screen_id, store=None, allow_home=True):
+        """Returns SDK rows; the Android View is deferred to SimpleSettingFactory."""
         items = [PluginSettingsHeader(text=title)]
         if store is not None and allow_home:
             items.append(self._page_link("⌂ Главная", "msg_home", "Вернуться к разделам",
                 lambda: self._home_settings(context, store)))
-        items.append(PluginSettingsCustom(view=scroll))
+        items.append(self._factory_setting(screen_id))
         return items
 
     def _people_page(self, context, store):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        self._render_people(root, context, store)
-        return self._screen(context, "Люди", root, store)
+        return self._screen(context, "Люди", "people", store)
 
     def _person_form_page(self, context, store):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        self._render_person_form(root, context, store,
-            on_cancel=lambda: self._render_people(root, context, store))
-        return self._screen(context, "Новый человек", root, store, allow_home=False)
+        return self._screen(context, "Новый человек", "person_form", store,
+                            allow_home=False)
 
     def _render_people(self, root, context, store, query=""):
         root.removeAllViews()
@@ -509,11 +619,7 @@ class AyuBirthdaysPlugin(BasePlugin):
         builder.show()
 
     def _calendar_page(self, context, store, year, month):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        self._render_calendar(root, context, store, year, month, date.today().day
-                              if (year, month) == (date.today().year, date.today().month) else 1)
-        return self._screen(context, "Календарь", root, store)
+        return self._screen(context, "Календарь", "calendar", store)
 
     def _render_calendar(self, root, context, store, year, month, selected_day):
         root.removeAllViews()
@@ -608,17 +714,11 @@ class AyuBirthdaysPlugin(BasePlugin):
                 LinearLayout.LayoutParams(-1, -2))
 
     def _events_page(self, context, store):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        self._render_events(root, context, store)
-        return self._screen(context, "События", root, store)
+        return self._screen(context, "События", "events", store)
 
     def _event_form_page(self, context, store):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        self._render_event_form(root, context, store,
-            on_cancel=lambda: self._render_events(root, context, store))
-        return self._screen(context, "Новое событие", root, store, allow_home=False)
+        return self._screen(context, "Новое событие", "event_form", store,
+                            allow_home=False)
 
     def _render_events(self, root, context, store):
         root.removeAllViews()
@@ -725,29 +825,10 @@ class AyuBirthdaysPlugin(BasePlugin):
             if event else self._render_events(root, context, store)), extras=add_person_picker)
 
     def _reminders_page(self, context, store):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        days = int(store.data.get("settings", {}).get("reminder_days", 7))
-        upcoming = self._upcoming_dates(store, date.today(), days)
-        if not upcoming:
-            root.addView(self._card(activity, "Ближайших дат нет",
-                "На горизонте %d дней записей не найдено." % days), LinearLayout.LayoutParams(-1, -2))
-        for item in upcoming:
-            root.addView(self._card(activity, item[1], item[0].strftime("%d.%m.%Y")),
-                         LinearLayout.LayoutParams(-1, -2))
-        return self._screen(context, "Ближайшие даты", root, store)
+        return self._screen(context, "Ближайшие даты", "reminders", store)
 
     def _settings_page(self, context, store):
-        activity = self._activity(context)
-        root = self._column(activity, 12)
-        def render_form():
-            self._render_edit_screen(root, context, "Настройки", [
-                ("reminder_days", "Показывать события на дней вперёд",
-                 str(store.data.get("settings", {}).get("reminder_days", 7)), False)],
-                lambda values: self._save_settings_screen(root, context, store, values),
-                render_form)
-        render_form()
-        return self._screen(context, "Настройки", root, store, allow_home=False)
+        return self._screen(context, "Настройки", "settings", store, allow_home=False)
 
     def _save_settings_screen(self, root, context, store, values):
         days = int(values["reminder_days"])
@@ -759,8 +840,8 @@ class AyuBirthdaysPlugin(BasePlugin):
         BulletinHelper.show_success("Настройки сохранены")
 
     def _backup_page(self, context, store):
-        return self._screen(context, "Резервная копия",
-                            self._backup_content(context, store), store, allow_home=False)
+        return self._screen(context, "Резервная копия", "backup", store,
+                            allow_home=False)
 
     def _backup_content(self, context, store):
         activity = self._activity(context)
@@ -792,10 +873,8 @@ class AyuBirthdaysPlugin(BasePlugin):
             BulletinHelper.show_error(str(error))
 
     def _open_from_plugin_settings(self, view):
-        fragment = get_last_fragment()
-        context = {"fragment": fragment} if fragment else {}
-        self.logger.info("Открытие из настроек плагина; fragment=%s", bool(fragment))
-        self.open_home(context)
+        self.logger.info("Вход из настроек плагина; актуальный Fragment будет разрешён при открытии")
+        self.open_home({})
 
     def _store(self, context):
         account = context.get("account") if context else None
@@ -809,12 +888,151 @@ class AyuBirthdaysPlugin(BasePlugin):
         return LocalStore(os.path.join(root, "data.json"), account_id)
 
     @staticmethod
-    def _activity(context):
-        fragment = (context or {}).get("fragment") or get_last_fragment()
-        activity = fragment.getParentActivity() if fragment else None
+    def _runtime_class_name(value):
+        if value is None:
+            return "<нет>"
+        try:
+            return str(value.getClass().getName())
+        except Exception:
+            return type(value).__name__
+
+    def _resolve_live_activity(self, source):
+        """Получает и валидирует Activity только для текущей операции создания UI."""
+        try:
+            on_main_thread = Looper.myLooper() == Looper.getMainLooper()
+        except Exception as error:
+            self.logger.exception("Activity lookup [%s]: не удалось проверить UI thread", source)
+            raise RuntimeError("Не удалось определить UI-поток Android: %s" % error)
+        if not on_main_thread:
+            self.logger.error("Activity lookup [%s]: callback пришёл не из главного UI-потока", source)
+            raise RuntimeError("Экран AyuBirthdays можно создать только в UI-потоке")
+
+        try:
+            fragment = get_last_fragment()
+        except Exception as error:
+            self.logger.exception("Activity lookup [%s]: get_last_fragment() завершился ошибкой", source)
+            raise RuntimeError("SDK не смог получить текущий Fragment: %s" % error)
+
+        fragment_class = self._runtime_class_name(fragment)
+        self.logger.info("Activity lookup [%s]: get_last_fragment() -> %s",
+                         source, fragment_class)
+        if fragment is None:
+            self.logger.error("Activity lookup [%s]: get_last_fragment() вернул None", source)
+            raise RuntimeError("SDK не вернул текущий Fragment")
+
+        for method_name, invalid_value, reason in (
+                ("isAdded", False, "Fragment больше не добавлен"),
+                ("isDetached", True, "Fragment отсоединён"),
+                ("isRemoving", True, "Fragment удаляется")):
+            try:
+                method = getattr(fragment, method_name, None)
+            except Exception as error:
+                self.logger.exception("Activity lookup [%s]: не удалось прочитать Fragment.%s",
+                                      source, method_name)
+                raise RuntimeError("Не удалось проверить состояние Fragment (%s): %s" %
+                                   (method_name, error))
+            if not callable(method):
+                self.logger.info("Activity lookup [%s]: %s() недоступен у %s",
+                                 source, method_name, fragment_class)
+                continue
+            try:
+                state = bool(method())
+                self.logger.info("Activity lookup [%s]: Fragment.%s()=%s",
+                                 source, method_name, state)
+            except Exception as error:
+                self.logger.exception("Activity lookup [%s]: Fragment.%s() завершился ошибкой",
+                                      source, method_name)
+                raise RuntimeError("Не удалось проверить состояние Fragment (%s): %s" %
+                                   (method_name, error))
+            if state == invalid_value:
+                self.logger.error("Activity lookup [%s]: недействительный Fragment: %s",
+                                  source, reason)
+                raise RuntimeError(reason)
+
+        try:
+            getter = getattr(fragment, "getParentActivity", None)
+        except Exception as error:
+            self.logger.exception("Activity lookup [%s]: не удалось прочитать getParentActivity",
+                                  source)
+            raise RuntimeError("Не удалось получить Activity у текущего Fragment: %s" % error)
+        if not callable(getter):
+            self.logger.error("Activity lookup [%s]: у %s нет getParentActivity()",
+                              source, fragment_class)
+            raise RuntimeError("Текущий Fragment не предоставляет getParentActivity()")
+        try:
+            activity = getter()
+        except Exception as error:
+            self.logger.exception("Activity lookup [%s]: %s.getParentActivity() завершился ошибкой",
+                                  source, fragment_class)
+            raise RuntimeError("Не удалось получить Activity у текущего Fragment: %s" % error)
+
+        activity_class = self._runtime_class_name(activity)
+        self.logger.info("Activity lookup [%s]: %s.getParentActivity() -> %s",
+                         source, fragment_class, activity_class)
         if activity is None:
-            raise RuntimeError("Экран AyuGram недоступен")
+            self.logger.error("Activity lookup [%s]: getParentActivity() вернул None", source)
+            raise RuntimeError("У текущего Fragment отсутствует Activity")
+
+        for method_name, reason in (("isFinishing", "Activity завершается"),
+                                    ("isDestroyed", "Activity уже уничтожена")):
+            try:
+                method = getattr(activity, method_name, None)
+            except Exception as error:
+                self.logger.exception("Activity lookup [%s]: не удалось прочитать Activity.%s",
+                                      source, method_name)
+                raise RuntimeError("Не удалось проверить состояние Activity (%s): %s" %
+                                   (method_name, error))
+            if not callable(method):
+                self.logger.info("Activity lookup [%s]: Activity.%s() недоступен у %s",
+                                 source, method_name, activity_class)
+                continue
+            try:
+                state = bool(method())
+                self.logger.info("Activity lookup [%s]: Activity.%s()=%s",
+                                 source, method_name, state)
+            except Exception as error:
+                self.logger.exception("Activity lookup [%s]: Activity.%s() завершился ошибкой",
+                                      source, method_name)
+                raise RuntimeError("Не удалось проверить состояние Activity (%s): %s" %
+                                   (method_name, error))
+            if state:
+                self.logger.error("Activity lookup [%s]: недействительная Activity: %s",
+                                  source, reason)
+                raise RuntimeError(reason)
         return activity
+
+    def _activity(self, context=None):
+        """Использует Context от SimpleSettingFactory; меню получает Fragment через SDK."""
+        has_factory_context = (isinstance(context, dict) and "_android_context" in context)
+        supplied = (context.get("_android_context") if has_factory_context else
+                    None if isinstance(context, dict) else context)
+        if has_factory_context and supplied is None:
+            self.logger.error("Activity lookup: SimpleSettingFactory передал пустой Context")
+            raise RuntimeError("Settings SDK не передал Android Context")
+        if supplied is not None:
+            if not callable(getattr(supplied, "getResources", None)):
+                self.logger.error("Activity lookup: получен недействительный factory Context (%s)",
+                                  self._runtime_class_name(supplied))
+                raise RuntimeError("Settings SDK передал недействительный Android Context")
+            self.logger.info("Activity lookup: использую Context от SimpleSettingFactory (%s)",
+                             self._runtime_class_name(supplied))
+            return supplied
+        caller = inspect.currentframe().f_back
+        source = "%s.%s" % (caller.f_code.co_name, caller.f_lineno) if caller else "view"
+        return self._resolve_live_activity(source)
+
+    @staticmethod
+    def _account_context(context):
+        """Не сохраняет Fragment/Activity из SDK context между экранами."""
+        if not isinstance(context, dict):
+            return {}
+        account = context.get("account")
+        if isinstance(account, bool):
+            return {}
+        try:
+            return {"account": int(account)} if account is not None else {}
+        except (TypeError, ValueError):
+            return {}
 
     def _message(self, context, title, message):
         builder = AlertDialogBuilder(self._activity(context))
@@ -837,9 +1055,18 @@ class AyuBirthdaysPlugin(BasePlugin):
         return builder
 
     def open_home(self, context):
+        # Menu callbacks не обязаны приходить с UI thread; сохраняем только account ID.
+        safe_context = self._account_context(context)
         try:
-            self.logger.info("Вызван вход AyuBirthdays; context_keys=%s",
-                             list(context.keys()) if isinstance(context, dict) else [])
+            run_on_ui_thread(lambda: self._open_home_ui(safe_context))
+        except Exception as error:
+            self.logger.exception("Не удалось запланировать открытие AyuBirthdays в UI-потоке")
+            self._safe_error(safe_context, error)
+
+    def _open_home_ui(self, context):
+        try:
+            self.logger.info("Вызван вход AyuBirthdays; сохранённые context keys=%s",
+                             list(context.keys()))
             store = self._store(context)
             activity = self._activity(context)
             root = self._column(activity, 12)
@@ -930,7 +1157,9 @@ class AyuBirthdaysPlugin(BasePlugin):
 
     def _safe_error(self, context, error):
         try:
-            self._message(context, "AyuBirthdays", "Не удалось выполнить действие: %s" % error)
+            safe_context = self._account_context(context)
+            run_on_ui_thread(lambda: self._message(
+                safe_context, "AyuBirthdays", "Не удалось выполнить действие: %s" % error))
         except Exception:
             self.logger.exception("Не удалось показать ошибку AyuBirthdays")
 
@@ -1095,16 +1324,24 @@ class AyuBirthdaysPlugin(BasePlugin):
                 user_id = getattr(user, "id", None)
             if user_id is None or int(user_id) <= 0:
                 raise RuntimeError("В контексте меню нет Telegram ID пользователя")
-            fields = {"first_name": getattr(user, "first_name", "") if user else "",
-                      "last_name": getattr(user, "last_name", "") if user else "",
-                      "username": getattr(user, "username", "") if user else "",
+            fields = {"first_name": str(getattr(user, "first_name", "") or "") if user else "",
+                      "last_name": str(getattr(user, "last_name", "") or "") if user else "",
+                      "username": str(getattr(user, "username", "") or "") if user else "",
                       "telegram_user_id": str(int(user_id))}
-            store = self._store(context)
-            existing = store.get_person(user_id)
-            if existing:
-                self.show_person(context, store, existing["id"])
-            else:
-                self.person_form(context, store, telegram_profile=fields)
+            safe_context = self._account_context(context)
+            self.logger.info("Добавление из Telegram: профиль считан; запуск UI с очищенным контекстом")
+            def open_profile():
+                try:
+                    store = self._store(safe_context)
+                    existing = store.get_person(int(user_id))
+                    if existing:
+                        self.show_person(safe_context, store, existing["id"])
+                    else:
+                        self.person_form(safe_context, store, telegram_profile=fields)
+                except Exception as error:
+                    self.logger.exception("Не удалось открыть карточку из Telegram")
+                    self._safe_error(safe_context, error)
+            run_on_ui_thread(open_profile)
         except Exception as error:
             self.logger.exception("Не удалось добавить пользователя из меню Telegram")
             self._safe_error(context, error)

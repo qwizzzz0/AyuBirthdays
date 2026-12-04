@@ -238,7 +238,7 @@ class BundleTests(unittest.TestCase):
         self.assertIn("def create_settings(self):", plugin_source)
         self.assertIn("return self._home_settings(context, store)", plugin_source)
         self.assertIn("create_sub_fragment=create_page", plugin_source)
-        self.assertIn("context_keys=%s", plugin_source)
+        self.assertIn("context keys=%s", plugin_source)
         self.assertIn("Theme.key_windowBackgroundWhiteBlackText", plugin_source)
         self.assertIn("Theme.key_windowBackgroundWhiteHintText", plugin_source)
         self.assertIn("Theme.key_windowBackgroundWhiteGrayText", plugin_source)
@@ -303,7 +303,7 @@ class BundleTests(unittest.TestCase):
         import hashlib
         self.assertEqual(item["size"], len(data))
         self.assertEqual(item["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(item["version"], "0.4.0")
+        self.assertEqual(item["version"], "0.4.1")
         self.assertEqual(item["sdk_version"], ">=1.4.5.0")
 
 

@@ -8,15 +8,15 @@
       "name": "AyuBirthdays",
       "description": "Локальные карточки людей, дни рождения и важные события",
       "author": "AyuBirthdays",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "icon": "exteraPlugins/1",
       "app_version": ">=12.5.1",
       "sdk_version": ">=1.4.5.0",
       "category": "tools",
       "file": "plugins/ayubirthdays/ayubirthdays.plugin",
-      "sha256": "a3647b7bb9451468afdc64e01dcbbcac52ccc75577d44119f7452e55a87b0947",
-      "size": 88621,
-      "updated_at": "2026-12-04T02:26:03Z"
+      "sha256": "039790053213fce160d4da2fc21d4227a4e5e7f3f63a50a12bd442a6188c5693",
+      "size": 102834,
+      "updated_at": "2026-12-04T03:21:35Z"
     }
   ]
 }

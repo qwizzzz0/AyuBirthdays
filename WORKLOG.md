@@ -94,3 +94,29 @@
 - Обновлены README, NEXT_STEPS, WORKLOG, технические ограничения, архитектура, аудит UI и инструкция GitHub. Индекс будет штатно пересчитан после сборки.
 - Перед публикацией выполнен `python verify_project.py`: 24 теста прошли; сборка, синтаксис, воспроизводимость, metadata, self-contained bundle и SHA/размер проверены. Итоговый SHA/размер записываются после build_index.
 - Ветка `main`, remote `origin` = `https://github.com/qwizzzz0/AyuBirthdays.git`; на момент подготовки локальная вершина совпадает с `origin/main`. Публикация и commit выполняются после review staged diff.
+
+## Критическое исправление lifecycle экранов 0.4.0 (04.12.2026)
+
+- Причина Android-сбоя по коду: `create_settings()` и `_open_from_plugin_settings()` сохраняли Fragment в `context`; callbacks вложенных страниц и карточных действий замыкали этот контекст. `_activity()` повторно использовал сохранённый Fragment вместо актуального `get_last_fragment()`, поэтому после смены экрана обращался к Fragment без текущей Activity.
+- `create_settings()` теперь хранит пустой context, а `_account_context()` оставляет только числовой account ID. Вход из настроек не передаёт Fragment. В callback из Telegram копируются только примитивные поля профиля и ID.
+- `_resolve_live_activity()` централизует получение Fragment при каждом запросе Activity, проверяет главный UI-поток, `isAdded/isDetached/isRemoving`, `getParentActivity()`, `isFinishing/isDestroyed` и подробно пишет результат/причину отказа. `_activity()` игнорирует старый context. Menu-driven UI выполняется через `run_on_ui_thread`.
+- Добавлены mock-тесты протухшего и нового Fragment, фабрики вложенных страниц, отсутствующей/уничтоженной Activity, ошибки getter, UI-потока и очистки context. Эти тесты не эмулируют Android FragmentManager, Pyjnius и UI callbacks AyuGram.
+- Автотесты Python пройдены: 31 тест. Полная `python verify_project.py` выполняется для локальной сборки. Версия остаётся 0.4.0; commit/push не выполнялись.
+- На AyuGram Full 2026.11.04 эта исправленная сборка в рамках текущей задачи не запускалась. Повторно проверить открытие «Календарь», «Люди», «События», переходы назад и логи `Activity lookup` нужно на устройстве.
+
+## Исправление первоначального открытия Settings (04.12.2026)
+
+- Сравнение с опубликованным коммитом `1c435a3` показало регрессию предыдущей локальной правки: `create_settings()` до построения строк вызывал `_resolve_live_activity()`, который требовал главный Looper и уже прикреплённый Fragment. В callback Settings этого состояния гарантировать нельзя. После проверки общий `except` ошибочно показывал «Не удалось открыть хранилище», хотя ошибка была из Activity/UI-thread проверки. Затем `_home_settings()` немедленно создавал `Custom(view=_hero_card(...))`, а `_hero_card()` вызывал `_activity()` до того, как SDK передал Context.
+- Согласно официальному Plugin Settings API, `create_settings()` должен вернуть dataclass-строки; `Text(create_sub_fragment=...)` возвращает список строк; `SimpleSettingFactory.create_view(context, list_view, current_account, class_guid, resources_provider)` — поддерживаемая точка создания Android View с host Context. Теперь `create_settings()` не ищет Fragment и не строит Android View.
+- Hero-карточка и тела вложенных экранов создаются через кэшируемые per-screen `SimpleSettingFactory`; фабрика хранит только plugin и ID экрана, не Android Context/Activity/Fragment. Custom View получает Context непосредственно при вызове `create_view`; фабрики вложенных страниц возвращают SDK rows без раннего создания View. `_activity()` использует factory Context для этих Views и сохраняет SDK Fragment resolver для отдельных menu/dialog маршрутов.
+- Ошибка storage теперь отделена от ошибки формирования списка. `_log_full_exception()` пишет сообщение и traceback построчно в `plugin.ayubirthdays`, а factory callback показывает ошибку построения экрана без ложной подписи о хранилище.
+- Добавлены тесты для `create_settings()` без Activity, декларативного списка, отложенного factory Context, построения user view, вложенной страницы, кэширования фабрики и отсутствующего/недействительного Context. `python verify_project.py` успешно выполнен: 38 тестов, py_compile, build, индекс и `--check` прошли.
+- Локальный `.plugin` версии 0.4.0 совпадает с `dist/ayubirthdays.py`; размер 102 834 байта, SHA-256 `119cd6ceb7c7a47725f8bb4500ffa3534c5b5c4400eb2c5282e961483b682633`, совпадает с `extera-plugins.json`; внешнего импорта `ayubirthdays_core` нет.
+- Версия остаётся 0.4.0, схема/файлы пользовательских данных не менялись, коммит/push не выполнялись. Совместимость Pyjnius и AyuGram Factory callback должна быть подтверждена установкой на Android.
+
+## Выпуск 0.4.1 — Settings Context Hotfix (04.12.2026)
+
+- До повышения версии `python verify_project.py` прошёл на локальной 0.4.0: 38 тестов и сборочный pipeline успешны. Пользователь сообщил о проверке текущей функциональной сборки на AyuGram Full 2026.11.04.
+- Релизная подготовка не меняла обработчики, получение Context/Activity, навигацию, архитектуру или формат хранилища. Обновлены version metadata и короткие release notes; единственное тестовое изменение — ожидаемый номер версии индекса `0.4.1`.
+- Итоговая `python verify_project.py` прошла: 38 тестов, py_compile, самодостаточная сборка и проверка индекса успешны. `.plugin` совпадает с `dist/ayubirthdays.py`, размер 102 834 байта, SHA-256 `039790053213fce160d4da2fc21d4227a4e5e7f3f63a50a12bd442a6188c5693`, совпадает с `extera-plugins.json`.
+- Хотфикс сохраняет календарь, карточки и поиск; внешний вид календаря всё ещё требует доработки. Commit/push ещё не выполнялись на момент записи.
